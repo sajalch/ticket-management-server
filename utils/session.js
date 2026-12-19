@@ -20,7 +20,6 @@ exports.set = (res, user) =>
   );
 exports.clear = (res) =>
   res.clearCookie(name(), {
-    process.env.COOKIE_NAME || "token",
     ...cookieOptions
   });
 exports.safe = (user) => ({
