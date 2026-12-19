@@ -19,6 +19,12 @@ const schema = new mongoose.Schema(
       default: "Open",
     },
     assignedTo: { type: String, trim: true, default: "Unassigned" },
+    assignedToId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
     createdBy: { type: String, required: true },
     createdById: {
       type: mongoose.Schema.Types.ObjectId,

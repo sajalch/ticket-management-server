@@ -1,7 +1,26 @@
 const mongoose = require("mongoose"),
   Ticket = require("../models/Ticket"),
-  Comment = require("../models/Comment");
+  Comment = require("../models/Comment"),
+  User = require("../models/User");
 const valid = (id) => mongoose.Types.ObjectId.isValid(id);
+
+// Resolve an assignee against an active Member account. The API accepts an
+// email (preferred) or exact name, but stores the canonical name/email plus ID.
+async function resolveAssignee(value) {
+  if (value === undefined || value === null || value === "" || value === "Unassigned") {
+    return { assignedTo: "Unassigned", assignedToId: null };
+  }
+
+  const query = String(value).trim();
+  const user = await User.findOne({
+    role: "Member",
+    isActive: true,
+    $or: [{ email: query.toLowerCase() }, { name: query }],
+  }).select("_id name email role isActive");
+
+  if (!user) return null;
+  return { assignedTo: user.email, assignedToId: user._id };
+}
 exports.list = async (req, res, next) => {
   try {
     const {
@@ -60,17 +79,33 @@ exports.get = async (req, res, next) => {
 exports.create = async (req, res, next) => {
   try {
     const { title, description, category, priority } = req.body;
+
+    // authenticate middleware loads the current user from the database.
+    // Re-check it here so creator references cannot be forged by request data.
+    const creator = await User.findById(req.user._id).select("_id name email role isActive");
+    if (!creator || !creator.isActive) {
+      return res.status(401).json({ success: false, message: "Valid active user required" });
+    }
+
+    let assignment = { assignedTo: "Unassigned", assignedToId: null };
+    if (creator.role === "Admin" && req.body.assignedTo !== undefined) {
+      assignment = await resolveAssignee(req.body.assignedTo);
+      if (!assignment) {
+        return res.status(400).json({
+          success: false,
+          message: "Assignee must be an existing active Member (provide their email or exact name)",
+        });
+      }
+    }
+
     const data = await Ticket.create({
       title,
       description,
       category,
       priority,
-      assignedTo:
-        req.user.role === "Admin"
-          ? req.body.assignedTo || "Unassigned"
-          : "Unassigned",
-      createdBy: req.user.name,
-      createdById: req.user._id,
+      ...assignment,
+      createdBy: creator.name,
+      createdById: creator._id,
     });
     res.status(201).json({ success: true, data });
   } catch (e) {
@@ -79,29 +114,56 @@ exports.create = async (req, res, next) => {
 };
 exports.update = async (req, res, next) => {
   try {
-    if (!valid(req.params.id))
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid ticket ID" });
+    if (!valid(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid ticket ID" });
+    }
+
     const ticket = await Ticket.findById(req.params.id);
-    if (!ticket)
-      return res
-        .status(404)
-        .json({ success: false, message: "Ticket not found" });
-    const admin = req.user.role === "Admin",
-      assigned = [req.user.name, req.user.email].includes(ticket.assignedTo);
-    if (!admin && !assigned)
-      return res
-        .status(403)
-        .json({
+    if (!ticket) {
+      return res.status(404).json({ success: false, message: "Ticket not found" });
+    }
+
+    const admin = req.user.role === "Admin";
+    const assigned =
+      (ticket.assignedToId && String(ticket.assignedToId) === String(req.user._id)) ||
+      [req.user.name, req.user.email].includes(ticket.assignedTo);
+
+    if (!admin && !assigned) {
+      return res.status(403).json({
+        success: false,
+        message: "Members may update only tickets assigned to them",
+      });
+    }
+
+    if (admin) {
+      const allowedFields = ["title", "description", "category", "priority", "status"];
+      for (const key of allowedFields) {
+        if (req.body[key] !== undefined) ticket[key] = req.body[key];
+      }
+
+      if (req.body.assignedTo !== undefined) {
+        const assignment = await resolveAssignee(req.body.assignedTo);
+        if (!assignment) {
+          return res.status(400).json({
+            success: false,
+            message: "Assignee must be an existing active Member (provide their email or exact name)",
+          });
+        }
+        ticket.assignedTo = assignment.assignedTo;
+        ticket.assignedToId = assignment.assignedToId;
+      }
+    } else {
+      // Members may update status only; ignore/reject attempts to change other fields.
+      const attemptedFields = Object.keys(req.body).filter((key) => key !== "status");
+      if (attemptedFields.length) {
+        return res.status(403).json({
           success: false,
-          message: "Members may update only tickets assigned to them",
+          message: "Members may update only the ticket status",
         });
-    const fields = admin
-      ? ["title", "description", "category", "priority", "status", "assignedTo"]
-      : ["status"];
-    for (const key of fields)
-      if (req.body[key] !== undefined) ticket[key] = req.body[key];
+      }
+      if (req.body.status !== undefined) ticket.status = req.body.status;
+    }
+
     await ticket.save();
     res.json({ success: true, data: ticket });
   } catch (e) {
