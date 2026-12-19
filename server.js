@@ -1,13 +1,17 @@
 require("dotenv").config();
+
 const express = require("express"),
   cors = require("cors"),
   cookieParser = require("cookie-parser"),
   helmet = require("helmet"),
   connectDB = require("./config/db"),
   errors = require("./middleware/errorMiddleware");
+
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)
   throw Error("JWT_SECRET must be at least 32 characters");
+
 const app = express();
+
 app.use(helmet());
 app.use(
   cors({
@@ -15,8 +19,9 @@ app.use(
     credentials: true,
   }),
 );
-app.use(express.json({ limit: "1mb" }));
+
 app.use(cookieParser());
+app.use(express.json({ limit: "1mb" }));
 app.use((req, res, next) => {
   if (["POST", "PATCH", "PUT", "DELETE"].includes(req.method)) {
     const origin = req.get("origin"),
@@ -28,6 +33,7 @@ app.use((req, res, next) => {
   }
   next();
 });
+
 app.get("/", (req, res) =>
   res.json({ success: true, message: "SupportDesk API running" }),
 );
@@ -38,7 +44,9 @@ app.use("/api/tickets", require("./routes/ticketRoutes"));
 app.use((req, res) =>
   res.status(404).json({ success: false, message: "Route not found" }),
 );
+
 app.use(errors);
+
 if (require.main === module)
   connectDB()
     .then(() =>
@@ -48,4 +56,5 @@ if (require.main === module)
       console.error(e);
       process.exit(1);
     });
+
 module.exports = app;
